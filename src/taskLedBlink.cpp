@@ -1,5 +1,6 @@
 #include "taskLedBlink.h"
 #include "taskTempHumi.h"
+#include "global.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -65,12 +66,18 @@ static void ledTask(void *pvParameters) {
             }
         }
 
-        g_pixels.setPixelColor(0, g_ledColor);
-        g_pixels.show();
-        vTaskDelay(pdMS_TO_TICKS(localOnMs));
-        g_pixels.clear();
-        g_pixels.show();
-        vTaskDelay(pdMS_TO_TICKS(localOffMs));
+        if (glob_led_enabled) {
+            g_pixels.setPixelColor(0, g_ledColor);
+            g_pixels.show();
+            vTaskDelay(pdMS_TO_TICKS(localOnMs));
+            g_pixels.clear();
+            g_pixels.show();
+            vTaskDelay(pdMS_TO_TICKS(localOffMs));
+        } else {
+            g_pixels.clear();
+            g_pixels.show();
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
     }
 }
 
