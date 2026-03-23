@@ -1,9 +1,11 @@
-#include <Arduino.h>
+#include "global.h"
+#include "taskConnectWifi.h"
 #include "taskLedBlink.h"
 #include "taskTempHumi.h"
-#include "global.h"
 #include "taskWebServer.h"
-#include "taskConnectWifi.h"
+#include "tinyml.h"
+
+#include <Arduino.h>
 
 void setup() {
     Serial.begin(115200);
@@ -15,7 +17,8 @@ void setup() {
     delay(500);
     xTaskCreate(taskWebServer, "Web Server", 8192, NULL, 1, NULL);
     delay(500);
-    
+    xTaskCreate(tiny_ml_task, "TinyML", 4096, NULL, 1, NULL);
+    delay(500);
 }
 
 void loop() {}
