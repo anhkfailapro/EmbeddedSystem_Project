@@ -71,17 +71,19 @@ void tiny_ml_task(void *pvParameters)
 
         // Get and process output
         float result = output->data.f[0];
-        bool is_anomaly = result >= kAnomalyThreshold;
+        is_anomaly = result >= kAnomalyThreshold;
 
         Serial.print("Inference result: ");
         Serial.println(result, 6);
 
         if (is_anomaly)
         {
+            glob_tinyml_status = "ANOMALY";
             Serial.println("Status: BAT THUONG (ANOMALY)");
         }
         else
         {
+            glob_tinyml_status = "NORMAL";
             Serial.println("Status: BINH THUONG (NORMAL)");
         }
 

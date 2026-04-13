@@ -1,136 +1,187 @@
 #include "coreiot.h"
 
-// ----------- CONFIGURE THESE! -----------
-const char* coreIOT_Server = "app.coreiot.io";  
-const char* coreIOT_Token = "yr1akiur4otyf6wzqa94";   // Device Access Token
-const int   mqttPort = 1883;
-// ----------------------------------------
+#include "global.h"
+#include "taskTempHumi.h"
 
-WiFiClient espClient;
-PubSubClient client(espClient);
+// ----------- CORE IOT CONFIG -----------
+static const char* COREIOT_SERVER = "app.coreiot.io";
+static const int   COREIOT_PORT   = 1883;
+static const char* COREIOT_TOKEN  = "w09XtPjzV9UJ4IpSXSih"; // ThingsBoard/CoreIoT access token
 
+// ----------- GATEWAY MQTT CONFIG -----------
+static const char* GATEWAY_HOST     = "10.0.58.40";
+static const int   GATEWAY_PORT     = 1883;
+static const char* GATEWAY_USERNAME = "mqttclient";
+static const char* GATEWAY_PASSWORD = "12345678";
+static const char* GATEWAY_TOPIC    = "tinyml/gateway/telemetry";
 
-void reconnect() {
-  // Non-blocking reconnection attempt
-  if (client.connected()) {
-    return;  // Already connected
-  }
-  
-  // Check WiFi status (non-blocking)
-  if (WiFi.status() != WL_CONNECTED) {
-    return;  // WiFi not ready, will retry next time
-  }
-  
-  if (WiFi.dnsIP() == IPAddress(0, 0, 0, 0)) {
-    return;  // DNS not ready, will retry next time
-  }
-  
-  // Try to connect (non-blocking attempt)
-  Serial.print("[CoreIOT] Attempting MQTT connection...");
-  if (client.connect("ESP32", coreIOT_Token, "")) {
-    Serial.println("✅ Connected to CoreIOT!");
-    client.subscribe("v1/devices/me/rpc/request/+");
-    Serial.println("📡 Subscribed to v1/devices/me/rpc/request/+");
-  } else {
-    Serial.print("❌ MQTT failed (rc=");
-    Serial.print(client.state());
-    Serial.println("), will retry later");
-  }
-}
+static const char* COREIOT_TELEMETRY_TOPIC = "v1/devices/me/telemetry";
 
+enum class UplinkMode { Gateway, DirectCoreIoT };
 
-void callback(char* topic, byte* payload, unsigned int length) {
-  Serial.print("Message arrived [");
-  Serial.print(topic);
-  Serial.println("] ");
+WiFiClient   gatewayNetClient;
+WiFiClient   coreiotNetClient;
+PubSubClient gatewayMqttClient(gatewayNetClient);
+PubSubClient coreiotMqttClient(coreiotNetClient);
 
-  // Allocate a temporary buffer for the message
-  char message[length + 1];
-  memcpy(message, payload, length);
-  message[length] = '\0';
-  Serial.print("Payload: ");
-  Serial.println(message);
+static UplinkMode g_uplinkMode = UplinkMode::DirectCoreIoT;
 
-  // Parse JSON
-  StaticJsonDocument<256> doc;
-  DeserializationError error = deserializeJson(doc, message);
+static void rpcCallback(char* topic, byte* payload, unsigned int length) {
+    Serial.print("RPC arrived [");
+    Serial.print(topic);
+    Serial.println("]");
 
-  if (error) {
-    Serial.print("deserializeJson() failed: ");
-    Serial.println(error.c_str());
-    return;
-  }
+    char message[length + 1];
+    memcpy(message, payload, length);
+    message[length] = '\0';
 
-  const char* method = doc["method"];
-  if (strcmp(method, "setStateLED") == 0) {
-    // Check params type (could be boolean, int, or string according to your RPC)
-    // Example: {"method": "setValueLED", "params": "ON"}
-    const char* params = doc["params"];
-
-    if (strcmp(params, "ON") == 0) {
-      Serial.println("Device turned ON.");
-      //TODO
-
-    } else {   
-      Serial.println("Device turned OFF.");
-      //TODO
-
+    StaticJsonDocument<256> doc;
+    DeserializationError    error = deserializeJson(doc, message);
+    if (error) {
+        Serial.print("deserializeJson() failed: ");
+        Serial.println(error.c_str());
+        return;
     }
-  } else {
-    Serial.print("Unknown method: ");
-    Serial.println(method);
-  }
+
+    const char* method = doc["method"] | "";
+    if (strcmp(method, "setStateLED") == 0) {
+        const char* params = doc["params"] | "";
+        if (strcmp(params, "ON") == 0) {
+            Serial.println("Device turned ON.");
+        } else {
+            Serial.println("Device turned OFF.");
+        }
+    } else {
+        Serial.print("Unknown RPC method: ");
+        Serial.println(method);
+    }
 }
 
+static bool connectGatewayBroker() {
+    if (gatewayMqttClient.connected()) {
+        return true;
+    }
 
-void setup_coreiot(){
-  Serial.println("\n[CoreIOT] Module initialized, waiting for WiFi...");
-  
-  // Setup MQTT client first (non-blocking)
-  client.setServer(coreIOT_Server, mqttPort);
-  client.setCallback(callback);
-  
-  Serial.println("[CoreIOT] Ready! Will connect when WiFi is available.");
+    String clientId = "ESP32-GW-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.println("Connecting to Gateway broker...");
+
+    bool ok = gatewayMqttClient.connect(clientId.c_str(), GATEWAY_USERNAME, GATEWAY_PASSWORD);
+
+    if (ok) {
+        Serial.println("Gateway broker connected (username/password hop le).");
+        return true;
+    }
+
+    Serial.print("Gateway broker connect failed, rc=");
+    Serial.println(gatewayMqttClient.state());
+    return false;
 }
 
-void coreiot_task(void *pvParameters){
+static bool connectCoreIoTDirect() {
+    if (coreiotMqttClient.connected()) {
+        return true;
+    }
+
+    String clientId = "ESP32-Core-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.println("Connecting directly to CoreIoT...");
+
+    bool ok = coreiotMqttClient.connect(clientId.c_str(), COREIOT_TOKEN, nullptr);
+
+    if (ok) {
+        Serial.println("Connected directly to CoreIoT.");
+        coreiotMqttClient.subscribe("v1/devices/me/rpc/request/+");
+        return true;
+    }
+
+    Serial.print("Direct CoreIoT connect failed, rc=");
+    Serial.println(coreiotMqttClient.state());
+    return false;
+}
+
+static void updateUplinkMode() {
+    if (connectGatewayBroker()) {
+        g_uplinkMode = UplinkMode::Gateway;
+        return;
+    }
+
+    if (connectCoreIoTDirect()) {
+        g_uplinkMode = UplinkMode::DirectCoreIoT;
+        return;
+    }
+
+    g_uplinkMode = UplinkMode::DirectCoreIoT;
+}
+
+static bool publishTelemetry() {
+    StaticJsonDocument<256> doc;
+    doc["device_id"]   = glob_device_id;
+    doc["temperature"] = glob_temperature;
+    doc["humidity"]    = glob_humidity;
+    doc["ts"]          = millis();
+
+    String payload;
+    serializeJson(doc, payload);
+
+    if (g_uplinkMode == UplinkMode::Gateway && gatewayMqttClient.connected()) {
+        bool ok = gatewayMqttClient.publish(GATEWAY_TOPIC, payload.c_str());
+        if (ok) {
+            Serial.println("Published via Gateway: " + payload);
+            return true;
+        }
+
+        Serial.println("Publish via Gateway failed -> fallback direct CoreIoT");
+        gatewayMqttClient.disconnect();
+        g_uplinkMode = UplinkMode::DirectCoreIoT;
+    }
+
+    if (!coreiotMqttClient.connected() && !connectCoreIoTDirect()) {
+        return false;
+    }
+
+    bool ok = coreiotMqttClient.publish(COREIOT_TELEMETRY_TOPIC, payload.c_str());
+    if (ok) {
+        Serial.println("Published directly to CoreIoT: " + payload);
+        return true;
+    }
+
+    Serial.println("Direct CoreIoT publish failed.");
+    return false;
+}
+
+static void setup_coreiot() {
+    gatewayMqttClient.setServer(GATEWAY_HOST, GATEWAY_PORT);
+    coreiotMqttClient.setServer(COREIOT_SERVER, COREIOT_PORT);
+    coreiotMqttClient.setCallback(rpcCallback);
+}
+
+void coreiot_task(void* pvParameters) {
+    (void)pvParameters;
+
     setup_coreiot();
-    
-    uint32_t lastPublish = 0;
-    const uint32_t publishInterval = 10000;  // Publish every 10 seconds
-    uint32_t lastReconnectAttempt = 0;
-    const uint32_t reconnectInterval = 5000;  // Retry connection every 5 seconds
 
-    while(1) {
-        // Non-blocking MQTT connection management
-        uint32_t now = millis();
-        
-        // Try to reconnect every 5 seconds if not connected
-        if (!client.connected() && (now - lastReconnectAttempt) > reconnectInterval) {
-            lastReconnectAttempt = now;
-            Serial.println("[CoreIOT] Checking connection...");
-            reconnect();
-        }
-        
-        // Process MQTT messages (non-blocking)
-        if (client.connected()) {
-            client.loop();
-            
-            // Publish telemetry data at intervals (only if connected)
-            if ((now - lastPublish) > publishInterval) {
-                lastPublish = now;
-                String payload = "{\"temperature\":" + String(glob_temperature, 2) + 
-                                ",\"humidity\":" + String(glob_humidity, 2) + "}";
-                
-                if (client.publish("v1/devices/me/telemetry", payload.c_str())) {
-                    Serial.println("[CoreIOT] 📤 Published: " + payload);
-                } else {
-                    Serial.println("[CoreIOT] ❌ Publish failed!");
-                }
+    while (WiFi.status() != WL_CONNECTED) {
+        Serial.println("coreiot_task: waiting WiFi connection...");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+
+    for (;;) {
+        if (WiFi.status() != WL_CONNECTED) {
+            if (gatewayMqttClient.connected()) {
+                gatewayMqttClient.disconnect();
             }
+            if (coreiotMqttClient.connected()) {
+                coreiotMqttClient.disconnect();
+            }
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
         }
-        
-        // Yield CPU to other tasks
-        vTaskDelay(pdMS_TO_TICKS(100));
+
+        updateUplinkMode();
+
+        gatewayMqttClient.loop();
+        coreiotMqttClient.loop();
+
+        publishTelemetry();
+        vTaskDelay(pdMS_TO_TICKS(glob_send_interval));
     }
 }
