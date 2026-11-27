@@ -1,0 +1,19 @@
+{
+  "name": "iot-modbus-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Member 2 backend: MQTT -> in-memory store -> REST API",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "fake-board": "node --env-file-if-exists=.env tools/fake-board.js"
+  },
+  "engines": {
+    "node": ">=22.9"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "mqtt": "^5.16.1"
+  }
+}
