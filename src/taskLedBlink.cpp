@@ -1,5 +1,4 @@
 #include "taskLedBlink.h"
-#include "taskTempHumi.h"
 #include "global.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -49,22 +48,14 @@ static void ledTask(void *pvParameters) {
     float localHumi = 0.0f;
 
     while (true) {
-        if (xSemaphoreTake(g_tempHumiSemaphore, 0) == pdTRUE) {
-            if (xSemaphoreTake(g_tempHumiMutex, portMAX_DELAY) == pdTRUE) {
-                localTemp = glob_temperature;
-                localHumi = glob_humidity;
-                updateBlinkRates(localTemp, localHumi);
-                localOnMs = g_onMs;
-                localOffMs = g_offMs;
-                xSemaphoreGive(g_tempHumiMutex);
-
-                Serial.print("Temp/Humi updated: ");
-                Serial.print(localTemp, 1);
-                Serial.print(" C, ");
-                Serial.print(localHumi, 1);
-                Serial.println(" %");
-            }
-        }
+        xSemaphoreTake(xDataMutex, portMAX_DELAY);
+        bool sensorValid = glob_sensor_valid;
+        localTemp = glob_temperature;
+        localHumi = glob_humidity;
+        xSemaphoreGive(xDataMutex);
+        if (sensorValid) updateBlinkRates(localTemp, localHumi);
+        localOnMs = g_onMs;
+        localOffMs = g_offMs;
 
         if (glob_led_enabled) {
             g_pixels.setPixelColor(0, g_ledColor);
@@ -88,15 +79,6 @@ void taskLedBlink(void *pvParameters) {
     g_pixels.clear();
     g_pixels.show();
 
-    g_tempHumiSemaphore = xSemaphoreCreateBinary();
-    g_tempHumiMutex = xSemaphoreCreateMutex();
-
-    if (g_tempHumiSemaphore == nullptr || g_tempHumiMutex == nullptr) {
-        Serial.println("Failed to create temp/humi sync objects");
-        vTaskDelete(nullptr);
-    }
-
-    xTaskCreate(taskTempHumi, "TempHumiTask", 3072, nullptr, 2, nullptr);
     xTaskCreate(ledTask, "LedTask", 2048, nullptr, 1, nullptr);
 
     vTaskDelete(nullptr);

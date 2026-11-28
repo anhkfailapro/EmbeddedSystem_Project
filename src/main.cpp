@@ -8,13 +8,20 @@
 #include "coreiot.h"
 #include <Arduino.h>
 #include "monitor.h"
-#include "DHT_sensor.h"
+#include "actuators.h"
 
 void setup() {
     Serial.begin(115200);
     delay(1000);
+    Wire.begin(11, 12);
+    dht20.begin();
+    lcd.begin();
+    lcd.backlight();
+    actuatorsBegin();
+
     xTaskCreate(taskLedBlink, "LED Blink", 4096, nullptr, 1, nullptr);
-    xTaskCreate(taskTempHumi, "Temp and Humi", 2000, NULL, 1, NULL);
+    xTaskCreate(taskTempHumi, "Temp and Humi", 3072, NULL, 2, NULL);
+    xTaskCreate(actuatorsTask, "Actuators", 3072, NULL, 2, NULL);
     xTaskCreate(taskConnectWifi, "Connect WiFi", 4096, NULL, 1, NULL); 
     delay(500);
     xTaskCreate(coreiot_task, "CoreIOT", 4096, NULL, 1, NULL);
@@ -23,17 +30,7 @@ void setup() {
     delay(500);
     xTaskCreate(tiny_ml_task, "TinyML", 4096, NULL, 1, NULL);
     delay(500);
-    Wire.begin(11, 12);
-
-    dht20.begin();
-    lcd.begin();
-    lcd.backlight();
-
-    //xTaskCreate(taskLedBlink, "LED Blink", 4096, nullptr, 1, nullptr);
-    //xTaskCreate(taskTempHumi, "Temp and Humi", 2000, NULL, 1, NULL);
     xTaskCreate(neo_blinky, "Task NEO Blink", 2048, NULL, 2, NULL);
-    //xTaskCreate(LCD_task, "LCD Task", 2048, NULL, 2, NULL);
-    xTaskCreate(dht_sensor, "DHT Sensor", 2048, NULL, 2, NULL);
     xTaskCreate(LCD_task, "LCD Task", 2048, NULL, 2, NULL);
 
 }

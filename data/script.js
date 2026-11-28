@@ -501,3 +501,129 @@ window.addEventListener('load', async function() {
 document.getElementById('led_state').addEventListener('change', function() {
     document.getElementById('led_stateText').textContent = this.checked ? 'LED is ON' : 'LED is OFF';
 });
+
+var actuatorState = null;
+var actuatorBusy = false;
+var actuatorReadId = 0;
+
+function setActuatorInputsEnabled(enabled) {
+    ['fan', 'pump'].forEach(function(device) {
+        var mode = document.getElementById(device + '_mode');
+        var manual = document.getElementById(device + '_state');
+        var form = document.getElementById(device + 'ThresholdForm');
+        mode.disabled = !enabled;
+        manual.disabled = !enabled || mode.value !== 'manual';
+        form.querySelector('input').disabled = !enabled;
+        form.querySelector('button').disabled = !enabled;
+    });
+}
+
+function renderActuators(data) {
+    actuatorState = data;
+    var sensorValid = data.sensor_valid === 1 || data.sensor_valid === true;
+    var sensorStatus = document.getElementById('sensorStatus');
+    sensorStatus.textContent = sensorValid
+        ? 'Temperature and humidity sensor: reading available'
+        : 'Sensor reading unavailable. Automatic control is paused.';
+    sensorStatus.classList.toggle('sensor-unavailable', !sensorValid);
+
+    ['fan', 'pump'].forEach(function(device) {
+        var mode = document.getElementById(device + '_mode');
+        var manual = document.getElementById(device + '_state');
+        var actual = document.getElementById(device + 'ActualState');
+        var thresholdId = device === 'fan' ? 'fan_threshold' : 'pump_humidity_threshold';
+        var threshold = document.getElementById(thresholdId);
+        var isOn = data[device + '_state'] === 1 || data[device + '_state'] === true;
+
+        mode.value = data[device + '_mode'] === 'auto' ? 'auto' : 'manual';
+        manual.checked = isOn;
+        actual.textContent = isOn ? 'ON' : 'OFF';
+        actual.classList.toggle('is-on', isOn);
+
+        // Preserve a threshold value while the user is typing during the 5 s poll.
+        if (document.activeElement !== threshold && data[thresholdId] !== undefined) {
+            threshold.value = data[thresholdId];
+        }
+    });
+    setActuatorInputsEnabled(!actuatorBusy);
+}
+
+async function fetchActuators() {
+    var response = await fetch('/actuators', { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error('Cannot read actuator state (' + response.status + ')');
+    }
+    return await response.json();
+}
+
+async function loadActuators(silent) {
+    if (actuatorBusy) return;
+    var readId = ++actuatorReadId;
+    try {
+        var data = await fetchActuators();
+        if (readId === actuatorReadId && !actuatorBusy) renderActuators(data);
+    } catch (err) {
+        if (readId !== actuatorReadId || actuatorBusy) return;
+        document.getElementById('sensorStatus').textContent = 'Device status unavailable';
+        actuatorState = null;
+        setActuatorInputsEnabled(false);
+        if (!silent) showStatus('error', err.message);
+    }
+}
+
+async function postActuatorField(field, value) {
+    if (actuatorBusy) return;
+    var pinInput = document.getElementById('control_pin');
+    var controlPin = pinInput.value.trim();
+    if (!/^\d{8}$/.test(controlPin)) {
+        if (actuatorState) renderActuators(actuatorState);
+        showStatus('error', 'Enter the 8-digit Control PIN shown in Serial Monitor.');
+        pinInput.focus();
+        return;
+    }
+    actuatorBusy = true;
+    actuatorReadId++;
+    setActuatorInputsEnabled(false);
+    try {
+        var body = new URLSearchParams();
+        body.append(field, value);
+        body.append('control_pin', controlPin);
+        var response = await fetch('/actuators', { method: 'POST', body: body });
+        if (!response.ok) {
+            throw new Error((await response.text()) || 'Control request failed');
+        }
+        renderActuators(await fetchActuators());
+        showStatus('success', 'Control updated.');
+    } catch (err) {
+        showStatus('error', err.message);
+        try {
+            renderActuators(await fetchActuators());
+        } catch (refreshError) {
+            document.getElementById('sensorStatus').textContent = 'Device status unavailable';
+            actuatorState = null;
+        }
+    } finally {
+        actuatorBusy = false;
+        setActuatorInputsEnabled(actuatorState !== null);
+    }
+}
+
+['fan', 'pump'].forEach(function(device) {
+    document.getElementById(device + '_mode').addEventListener('change', function() {
+        postActuatorField(device + '_mode', this.value);
+    });
+    document.getElementById(device + '_state').addEventListener('change', function() {
+        postActuatorField(device + '_state', this.checked ? '1' : '0');
+    });
+
+    var form = document.getElementById(device + 'ThresholdForm');
+    form.addEventListener('submit', function(e) {
+        e.preventDefault();
+        var input = form.querySelector('input');
+        if (!input.reportValidity()) return;
+        postActuatorField(input.id, input.value);
+    });
+});
+
+loadActuators(false);
+setInterval(function() { loadActuators(true); }, 5000);

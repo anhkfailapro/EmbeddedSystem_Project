@@ -2,11 +2,13 @@
 
 #include "global.h"
 #include "taskTempHumi.h"
+#include "actuators.h"
+#include <math.h>
 
 // ----------- CORE IOT CONFIG -----------
 static const char* COREIOT_SERVER = "app.coreiot.io";
 static const int   COREIOT_PORT   = 1883;
-static const char* COREIOT_TOKEN  = "w09XtPjzV9UJ4IpSXSih"; // ThingsBoard/CoreIoT access token
+static const char* COREIOT_TOKEN  = "yr1akiur4otyf6wzqa94"; // ThingsBoard/CoreIoT access token
 
 // ----------- GATEWAY MQTT CONFIG -----------
 static const char* GATEWAY_HOST     = "10.0.58.40";
@@ -16,44 +18,123 @@ static const char* GATEWAY_PASSWORD = "12345678";
 static const char* GATEWAY_TOPIC    = "tinyml/gateway/telemetry";
 
 static const char* COREIOT_TELEMETRY_TOPIC = "v1/devices/me/telemetry";
-
-enum class UplinkMode { Gateway, DirectCoreIoT };
+static const char* COREIOT_ATTRIBUTES_TOPIC = "v1/devices/me/attributes";
 
 WiFiClient   gatewayNetClient;
 WiFiClient   coreiotNetClient;
 PubSubClient gatewayMqttClient(gatewayNetClient);
 PubSubClient coreiotMqttClient(coreiotNetClient);
 
-static UplinkMode g_uplinkMode = UplinkMode::DirectCoreIoT;
+static uint32_t lastPublishedAttributeVersion = 0;
+
+static JsonVariantConst rpcValue(JsonVariantConst params) {
+    if (params.is<JsonObjectConst>()) {
+        JsonVariantConst value = params["value"];
+        if (!value.isNull()) return value;
+        return params["state"];
+    }
+    return params;
+}
+
+static bool parseRpcBool(JsonVariantConst value, bool& result) {
+    if (value.is<bool>()) {
+        result = value.as<bool>();
+        return true;
+    }
+    if (value.is<int>()) {
+        int number = value.as<int>();
+        if (number == 0 || number == 1) {
+            result = number == 1;
+            return true;
+        }
+    }
+    if (value.is<const char*>()) {
+        String text = value.as<const char*>();
+        text.toUpperCase();
+        if (text == "ON" || text == "TRUE" || text == "1") {
+            result = true;
+            return true;
+        }
+        if (text == "OFF" || text == "FALSE" || text == "0") {
+            result = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parseRpcMode(JsonVariantConst value, ActuatorMode& result) {
+    if (!value.is<const char*>()) return false;
+    String text = value.as<const char*>();
+    text.toLowerCase();
+    if (text == "auto") {
+        result = ActuatorMode::Auto;
+        return true;
+    }
+    if (text == "manual") {
+        result = ActuatorMode::Manual;
+        return true;
+    }
+    return false;
+}
+
+static bool parseRpcNumber(JsonVariantConst value, float& result) {
+    if (value.is<int>() || value.is<float>() || value.is<double>()) {
+        result = value.as<float>();
+        return isfinite(result);
+    }
+    return false;
+}
 
 static void rpcCallback(char* topic, byte* payload, unsigned int length) {
-    Serial.print("RPC arrived [");
-    Serial.print(topic);
-    Serial.println("]");
+    StaticJsonDocument<384> request;
+    DeserializationError error = deserializeJson(request, payload, length);
+    bool accepted = false;
+    const char* reason = "Invalid RPC payload";
 
-    char message[length + 1];
-    memcpy(message, payload, length);
-    message[length] = '\0';
-
-    StaticJsonDocument<256> doc;
-    DeserializationError    error = deserializeJson(doc, message);
-    if (error) {
-        Serial.print("deserializeJson() failed: ");
-        Serial.println(error.c_str());
-        return;
+    if (!error) {
+        const char* method = request["method"] | "";
+        JsonVariantConst value = rpcValue(request["params"]);
+        bool on;
+        float threshold;
+        ActuatorMode mode;
+        if (strcmp(method, "setFanState") == 0 && parseRpcBool(value, on)) {
+            accepted = setFanState(on);
+        } else if (strcmp(method, "setPumpState") == 0 && parseRpcBool(value, on)) {
+            accepted = setPumpState(on);
+        } else if (strcmp(method, "setFanMode") == 0 && parseRpcMode(value, mode)) {
+            accepted = setFanMode(mode);
+        } else if (strcmp(method, "setPumpMode") == 0 && parseRpcMode(value, mode)) {
+            accepted = setPumpMode(mode);
+        } else if (strcmp(method, "setFanThreshold") == 0 && parseRpcNumber(value, threshold)) {
+            accepted = setFanThreshold(threshold);
+        } else if (strcmp(method, "setPumpHumidityThreshold") == 0 && parseRpcNumber(value, threshold)) {
+            accepted = setPumpHumidityThreshold(threshold);
+        } else if (strcmp(method, "getActuatorState") == 0) {
+            accepted = true;
+        } else {
+            reason = "Unknown method or invalid parameter";
+        }
     }
 
-    const char* method = doc["method"] | "";
-    if (strcmp(method, "setStateLED") == 0) {
-        const char* params = doc["params"] | "";
-        if (strcmp(params, "ON") == 0) {
-            Serial.println("Device turned ON.");
-        } else {
-            Serial.println("Device turned OFF.");
-        }
-    } else {
-        Serial.print("Unknown RPC method: ");
-        Serial.println(method);
+    ActuatorSnapshot state = actuatorsSnapshot();
+    StaticJsonDocument<384> response;
+    response["success"] = accepted;
+    if (!accepted) response["error"] = reason;
+    response["fan_state"] = state.fanOn ? 1 : 0;
+    response["pump_state"] = state.pumpOn ? 1 : 0;
+    response["fan_mode"] = modeName(state.fanMode);
+    response["pump_mode"] = modeName(state.pumpMode);
+    response["fan_threshold"] = state.fanThresholdC;
+    response["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    response["sensor_valid"] = state.sensorValid;
+
+    const char* requestId = strrchr(topic, '/');
+    if (requestId != nullptr && requestId[1] != '\0') {
+        String responseTopic = String("v1/devices/me/rpc/response/") + (requestId + 1);
+        String responsePayload;
+        serializeJson(response, responsePayload);
+        coreiotMqttClient.publish(responseTopic.c_str(), responsePayload.c_str());
     }
 }
 
@@ -89,7 +170,11 @@ static bool connectCoreIoTDirect() {
 
     if (ok) {
         Serial.println("Connected directly to CoreIoT.");
-        coreiotMqttClient.subscribe("v1/devices/me/rpc/request/+");
+        if (!coreiotMqttClient.subscribe("v1/devices/me/rpc/request/+")) {
+            coreiotMqttClient.disconnect();
+            return false;
+        }
+        lastPublishedAttributeVersion = 0;
         return true;
     }
 
@@ -98,60 +183,70 @@ static bool connectCoreIoTDirect() {
     return false;
 }
 
-static void updateUplinkMode() {
-    if (connectGatewayBroker()) {
-        g_uplinkMode = UplinkMode::Gateway;
-        return;
-    }
-
-    if (connectCoreIoTDirect()) {
-        g_uplinkMode = UplinkMode::DirectCoreIoT;
-        return;
-    }
-
-    g_uplinkMode = UplinkMode::DirectCoreIoT;
-}
-
 static bool publishTelemetry() {
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<384> doc;
+    ActuatorSnapshot state = actuatorsSnapshot();
     doc["device_id"]   = glob_device_id;
-    doc["temperature"] = glob_temperature;
-    doc["humidity"]    = glob_humidity;
+    xSemaphoreTake(xDataMutex, portMAX_DELAY);
+    bool sensorValid = glob_sensor_valid &&
+                       (uint32_t)(millis() - glob_sensor_last_ms) <= SENSOR_FRESHNESS_MS;
+    if (sensorValid) {
+        doc["temperature"] = glob_temperature;
+        doc["humidity"] = glob_humidity;
+    }
+    xSemaphoreGive(xDataMutex);
+    doc["sensor_valid"] = sensorValid;
+    doc["fan_state"] = state.fanOn ? 1 : 0;
+    doc["pump_state"] = state.pumpOn ? 1 : 0;
+    doc["fan_mode"] = modeName(state.fanMode);
+    doc["pump_mode"] = modeName(state.pumpMode);
+    doc["fan_threshold"] = state.fanThresholdC;
+    doc["pump_humidity_threshold"] = state.pumpHumidityThreshold;
     doc["ts"]          = millis();
 
     String payload;
     serializeJson(doc, payload);
 
-    if (g_uplinkMode == UplinkMode::Gateway && gatewayMqttClient.connected()) {
+    if (coreiotMqttClient.connected()) {
+        bool ok = coreiotMqttClient.publish(COREIOT_TELEMETRY_TOPIC, payload.c_str());
+        if (ok) Serial.println("Published directly to CoreIoT: " + payload);
+        return ok;
+    }
+    if (gatewayMqttClient.connected()) {
         bool ok = gatewayMqttClient.publish(GATEWAY_TOPIC, payload.c_str());
-        if (ok) {
-            Serial.println("Published via Gateway: " + payload);
-            return true;
-        }
-
-        Serial.println("Publish via Gateway failed -> fallback direct CoreIoT");
-        gatewayMqttClient.disconnect();
-        g_uplinkMode = UplinkMode::DirectCoreIoT;
+        if (ok) Serial.println("Published via Gateway: " + payload);
+        return ok;
     }
-
-    if (!coreiotMqttClient.connected() && !connectCoreIoTDirect()) {
-        return false;
-    }
-
-    bool ok = coreiotMqttClient.publish(COREIOT_TELEMETRY_TOPIC, payload.c_str());
-    if (ok) {
-        Serial.println("Published directly to CoreIoT: " + payload);
-        return true;
-    }
-
-    Serial.println("Direct CoreIoT publish failed.");
     return false;
+}
+
+static void publishStateAttributes() {
+    if (!coreiotMqttClient.connected()) return;
+    ActuatorSnapshot state = actuatorsSnapshot();
+    if (state.version == lastPublishedAttributeVersion) return;
+
+    StaticJsonDocument<256> doc;
+    doc["fan_state"] = state.fanOn ? 1 : 0;
+    doc["pump_state"] = state.pumpOn ? 1 : 0;
+    doc["fan_mode"] = modeName(state.fanMode);
+    doc["pump_mode"] = modeName(state.pumpMode);
+    doc["fan_threshold"] = state.fanThresholdC;
+    doc["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    String payload;
+    serializeJson(doc, payload);
+    if (coreiotMqttClient.publish(COREIOT_ATTRIBUTES_TOPIC, payload.c_str())) {
+        lastPublishedAttributeVersion = state.version;
+    }
 }
 
 static void setup_coreiot() {
     gatewayMqttClient.setServer(GATEWAY_HOST, GATEWAY_PORT);
     coreiotMqttClient.setServer(COREIOT_SERVER, COREIOT_PORT);
     coreiotMqttClient.setCallback(rpcCallback);
+    gatewayMqttClient.setBufferSize(768);
+    coreiotMqttClient.setBufferSize(768);
+    coreiotNetClient.setTimeout(2);
+    coreiotMqttClient.setSocketTimeout(2);
 }
 
 void coreiot_task(void* pvParameters) {
@@ -164,6 +259,11 @@ void coreiot_task(void* pvParameters) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
+    uint32_t lastCoreAttemptMs = 0;
+    uint32_t lastGatewayAttemptMs = 0;
+    uint32_t lastTelemetryMs = 0;
+    bool triedCore = false;
+    bool triedGateway = false;
     for (;;) {
         if (WiFi.status() != WL_CONNECTED) {
             if (gatewayMqttClient.connected()) {
@@ -172,16 +272,38 @@ void coreiot_task(void* pvParameters) {
             if (coreiotMqttClient.connected()) {
                 coreiotMqttClient.disconnect();
             }
-            vTaskDelay(pdMS_TO_TICKS(2000));
+            triedCore = false;
+            triedGateway = false;
+            vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
 
-        updateUplinkMode();
+        uint32_t now = millis();
+        if (!coreiotMqttClient.connected() &&
+            (!triedCore || (uint32_t)(now - lastCoreAttemptMs) >= 15000)) {
+            triedCore = true;
+            lastCoreAttemptMs = now;
+            connectCoreIoTDirect();
+        }
+        if (coreiotMqttClient.connected()) {
+            if (gatewayMqttClient.connected()) gatewayMqttClient.disconnect();
+            coreiotMqttClient.loop();
+            publishStateAttributes();
+        } else {
+            if (!gatewayMqttClient.connected() &&
+                (!triedGateway || (uint32_t)(now - lastGatewayAttemptMs) >= 10000)) {
+                triedGateway = true;
+                lastGatewayAttemptMs = now;
+                connectGatewayBroker();
+            }
+            gatewayMqttClient.loop();
+        }
 
-        gatewayMqttClient.loop();
-        coreiotMqttClient.loop();
-
-        publishTelemetry();
-        vTaskDelay(pdMS_TO_TICKS(glob_send_interval));
+        uint32_t interval = glob_send_interval;
+        if ((uint32_t)(now - lastTelemetryMs) >= interval) {
+            publishTelemetry();
+            lastTelemetryMs = now;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

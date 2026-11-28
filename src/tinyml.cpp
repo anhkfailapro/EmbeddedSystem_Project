@@ -52,14 +52,30 @@ void tiny_ml_task(void *pvParameters)
 {
 
     setupTinyML();
+    if (interpreter == nullptr || input == nullptr || output == nullptr) {
+        Serial.println("TinyML unavailable");
+        vTaskDelete(nullptr);
+        return;
+    }
 
     while (1)
     {
 
-        // Prepare input data (e.g., sensor readings)
-        // For a simple example, let's assume a single float input
-        input->data.f[0] = glob_temperature;
-        input->data.f[1] = glob_humidity;
+        float temperature;
+        float humidity;
+        bool sensorValid;
+        xSemaphoreTake(xDataMutex, portMAX_DELAY);
+        temperature = glob_temperature;
+        humidity = glob_humidity;
+        sensorValid = glob_sensor_valid &&
+                      (uint32_t)(millis() - glob_sensor_last_ms) <= SENSOR_FRESHNESS_MS;
+        xSemaphoreGive(xDataMutex);
+        if (!sensorValid) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        input->data.f[0] = temperature;
+        input->data.f[1] = humidity;
 
         // Run inference
         TfLiteStatus invoke_status = interpreter->Invoke();

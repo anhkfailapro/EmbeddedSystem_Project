@@ -2,8 +2,11 @@
 
 #include <LittleFS.h>
 #include <Preferences.h>
+#include <ArduinoJson.h>
+#include <esp_system.h>
 
 #include "global.h"
+#include "actuators.h"
 // Định nghĩa các biến toàn cục
 String wifi_ssid = "";
 String wifi_password = "";
@@ -13,6 +16,23 @@ unsigned long glob_send_interval = DEFAULT_SEND_INTERVAL;
 bool glob_led_enabled = true;
 
 WebServer server(80);
+static String controlPin;
+
+void initializeControlPin() {
+    Preferences preferences;
+    if (preferences.begin("device_auth", false)) {
+        controlPin = preferences.getString("control_pin", "");
+        if (controlPin.length() != 8) {
+            char pin[9];
+            snprintf(pin, sizeof(pin), "%08lu", (unsigned long)(esp_random() % 100000000UL));
+            controlPin = pin;
+            preferences.putString("control_pin", controlPin);
+        }
+        preferences.end();
+    }
+    Serial.print("Local actuator Control PIN: ");
+    Serial.println(controlPin);
+}
 
 String testWiFiConnection(String ssid, String password) {
     Serial.println("Testing WiFi connection...");
@@ -384,8 +404,58 @@ void handleLedControl() {
     server.send(200, "text/plain", "LED control updated successfully!");
 }
 
+void sendActuatorStatus() {
+    ActuatorSnapshot state = actuatorsSnapshot();
+    StaticJsonDocument<256> document;
+    document["fan_mode"] = modeName(state.fanMode);
+    document["fan_state"] = state.fanOn ? 1 : 0;
+    document["fan_threshold"] = state.fanThresholdC;
+    document["pump_mode"] = modeName(state.pumpMode);
+    document["pump_state"] = state.pumpOn ? 1 : 0;
+    document["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    document["sensor_valid"] = state.sensorValid ? 1 : 0;
+    String response;
+    serializeJson(document, response);
+    server.send(200, "application/json", response);
+}
+
+void handleActuatorControl() {
+    if (server.args() != 2 || !server.hasArg("control_pin") ||
+        controlPin.length() != 8 || server.arg("control_pin") != controlPin) {
+        server.send(403, "text/plain", "Invalid Control PIN");
+        return;
+    }
+
+    int fieldIndex = server.argName(0) == "control_pin" ? 1 : 0;
+    String field = server.argName(fieldIndex);
+    String value = server.arg(fieldIndex);
+    value.trim();
+    bool accepted = false;
+    if (field == "fan_mode" || field == "pump_mode") {
+        if (value == "manual" || value == "auto") {
+            ActuatorMode mode = value == "auto" ? ActuatorMode::Auto : ActuatorMode::Manual;
+            accepted = field == "fan_mode" ? setFanMode(mode) : setPumpMode(mode);
+        }
+    } else if (field == "fan_state" || field == "pump_state") {
+        if (value == "0" || value == "1") {
+            bool on = value == "1";
+            accepted = field == "fan_state" ? setFanState(on) : setPumpState(on);
+        }
+    } else if (field == "fan_threshold") {
+        accepted = setFanThreshold(value.toFloat());
+    } else if (field == "pump_humidity_threshold") {
+        accepted = setPumpHumidityThreshold(value.toFloat());
+    }
+    if (!accepted) {
+        server.send(400, "text/plain", "Invalid actuator setting or value");
+        return;
+    }
+    sendActuatorStatus();
+}
+
 void taskWebServer(void* pvParameters) {
     Serial.println("Task Web Server: Starting...");
+    initializeControlPin();
 
     // Load device config from Preferences (bao gồm send_interval)
     String device_id;
@@ -467,6 +537,8 @@ void taskWebServer(void* pvParameters) {
     server.on("/device", HTTP_POST, handleDevice);
     server.on("/ap", HTTP_POST, handleAP);
     server.on("/led", HTTP_POST, handleLedControl);
+    server.on("/actuators", HTTP_GET, sendActuatorStatus);
+    server.on("/actuators", HTTP_POST, handleActuatorControl);
 
     server.begin();
     Serial.println("Web server started!");

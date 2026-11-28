@@ -46,7 +46,9 @@ extern bool              is_anomaly;
 // ============================================
 extern float  glob_temperature;
 extern float  glob_humidity;
-extern bool   glob_pump_state;
+extern bool   glob_sensor_valid;
+extern uint32_t glob_sensor_last_ms;
+constexpr uint32_t SENSOR_FRESHNESS_MS = 15000;
 extern bool   glob_led_enabled;
 extern String glob_tinyml_status;
 

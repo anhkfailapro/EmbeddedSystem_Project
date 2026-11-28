@@ -19,9 +19,6 @@ void LCD_UpdateBuffer(float temp, float humid) {
 }
 
 void LCD_task(void* pvParameters) {
-    lcd.begin();
-    lcd.backlight();
-
     const int numLines = 3;
     int       curLine  = 0;
     int       critRep  = 0;

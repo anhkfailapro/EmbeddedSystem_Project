@@ -8,9 +8,6 @@
 
 extern float glob_temperature;
 extern float glob_humidity;
-extern SemaphoreHandle_t g_tempHumiSemaphore;
-extern SemaphoreHandle_t g_tempHumiMutex;
-
 void taskTempHumi(void* pvParameters);
 
 #endif

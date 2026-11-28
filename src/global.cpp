@@ -19,6 +19,8 @@ char lcdBuffer[3][16] = {"Temp: 0.00C", "Humid: 0.00%", "State: NORMAL"};
 LiquidCrystal_I2C lcd(33, 16, 2);
 SemaphoreHandle_t xI2CMutex = xSemaphoreCreateMutex();
 bool is_anomaly = 0;
+bool glob_sensor_valid = false;
+uint32_t glob_sensor_last_ms = 0;
 
 // ============================================
 // DHT20
