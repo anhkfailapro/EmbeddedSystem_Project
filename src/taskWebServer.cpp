@@ -7,6 +7,8 @@
 
 #include "global.h"
 #include "actuators.h"
+#include "soil_sensor.h"
+#include "tinyml.h"
 // Định nghĩa các biến toàn cục
 String wifi_ssid = "";
 String wifi_password = "";
@@ -406,14 +408,27 @@ void handleLedControl() {
 
 void sendActuatorStatus() {
     ActuatorSnapshot state = actuatorsSnapshot();
-    StaticJsonDocument<256> document;
+    SoilReading soil = soilReading();
+    AiSnapshot ai = aiSnapshot();
+    StaticJsonDocument<768> document;
     document["fan_mode"] = modeName(state.fanMode);
     document["fan_state"] = state.fanOn ? 1 : 0;
     document["fan_threshold"] = state.fanThresholdC;
     document["pump_mode"] = modeName(state.pumpMode);
     document["pump_state"] = state.pumpOn ? 1 : 0;
-    document["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    document["pump_soil_threshold"] = state.pumpSoilThreshold;
     document["sensor_valid"] = state.sensorValid ? 1 : 0;
+    document["soil_sensor_valid"] = soil.signalValid ? 1 : 0;
+    document["soil_calibrated"] = soil.calibrated ? 1 : 0;
+    document["soil_raw"] = soil.raw;
+    document["soil_dry_raw"] = soil.dryRaw;
+    document["soil_wet_raw"] = soil.wetRaw;
+    if (soil.signalValid && soil.calibrated) document["soil_moisture"] = soil.moisturePercent;
+    document["ai_status"] = ai.status;
+    document["ai_irrigation_status"] = ai.irrigationStatus;
+    if (isfinite(ai.score)) document["ai_score"] = ai.score;
+    if (isfinite(ai.temperatureForecast)) document["ai_temperature_forecast"] = ai.temperatureForecast;
+    if (isfinite(ai.humidityForecast)) document["ai_humidity_forecast"] = ai.humidityForecast;
     String response;
     serializeJson(document, response);
     server.send(200, "application/json", response);
@@ -443,11 +458,45 @@ void handleActuatorControl() {
         }
     } else if (field == "fan_threshold") {
         accepted = setFanThreshold(value.toFloat());
-    } else if (field == "pump_humidity_threshold") {
-        accepted = setPumpHumidityThreshold(value.toFloat());
+    } else if (field == "pump_soil_threshold") {
+        accepted = setPumpSoilThreshold(value.toFloat());
     }
     if (!accepted) {
         server.send(400, "text/plain", "Invalid actuator setting or value");
+        return;
+    }
+    sendActuatorStatus();
+}
+
+void handleSoilCalibration() {
+    if (server.args() != 3 || !server.hasArg("control_pin") ||
+        controlPin.length() != 8 ||
+        server.arg("control_pin") != controlPin ||
+        !server.hasArg("dry_raw") || !server.hasArg("wet_raw")) {
+        server.send(403, "text/plain", "Invalid Control PIN or calibration fields");
+        return;
+    }
+    String dryText = server.arg("dry_raw");
+    String wetText = server.arg("wet_raw");
+    if (dryText.length() == 0 || dryText.length() > 4 ||
+        wetText.length() == 0 || wetText.length() > 4) {
+        server.send(400, "text/plain", "ADC values must be 0-4095");
+        return;
+    }
+    for (char c : dryText) {
+        if (c < '0' || c > '9') {
+            server.send(400, "text/plain", "ADC values must be decimal numbers");
+            return;
+        }
+    }
+    for (char c : wetText) {
+        if (c < '0' || c > '9') {
+            server.send(400, "text/plain", "ADC values must be decimal numbers");
+            return;
+        }
+    }
+    if (!setSoilCalibration(dryText.toInt(), wetText.toInt())) {
+        server.send(400, "text/plain", "Use two different readings between 20 and 4075, at least 150 apart");
         return;
     }
     sendActuatorStatus();
@@ -539,6 +588,7 @@ void taskWebServer(void* pvParameters) {
     server.on("/led", HTTP_POST, handleLedControl);
     server.on("/actuators", HTTP_GET, sendActuatorStatus);
     server.on("/actuators", HTTP_POST, handleActuatorControl);
+    server.on("/soil/calibration", HTTP_POST, handleSoilCalibration);
 
     server.begin();
     Serial.println("Web server started!");

@@ -3,6 +3,8 @@
 #include "global.h"
 #include "taskTempHumi.h"
 #include "actuators.h"
+#include "soil_sensor.h"
+#include "tinyml.h"
 #include <math.h>
 
 // ----------- CORE IOT CONFIG -----------
@@ -108,8 +110,8 @@ static void rpcCallback(char* topic, byte* payload, unsigned int length) {
             accepted = setPumpMode(mode);
         } else if (strcmp(method, "setFanThreshold") == 0 && parseRpcNumber(value, threshold)) {
             accepted = setFanThreshold(threshold);
-        } else if (strcmp(method, "setPumpHumidityThreshold") == 0 && parseRpcNumber(value, threshold)) {
-            accepted = setPumpHumidityThreshold(threshold);
+        } else if (strcmp(method, "setPumpSoilThreshold") == 0 && parseRpcNumber(value, threshold)) {
+            accepted = setPumpSoilThreshold(threshold);
         } else if (strcmp(method, "getActuatorState") == 0) {
             accepted = true;
         } else {
@@ -126,8 +128,9 @@ static void rpcCallback(char* topic, byte* payload, unsigned int length) {
     response["fan_mode"] = modeName(state.fanMode);
     response["pump_mode"] = modeName(state.pumpMode);
     response["fan_threshold"] = state.fanThresholdC;
-    response["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    response["pump_soil_threshold"] = state.pumpSoilThreshold;
     response["sensor_valid"] = state.sensorValid;
+    response["soil_sensor_valid"] = state.soilSensorValid;
 
     const char* requestId = strrchr(topic, '/');
     if (requestId != nullptr && requestId[1] != '\0') {
@@ -184,8 +187,10 @@ static bool connectCoreIoTDirect() {
 }
 
 static bool publishTelemetry() {
-    StaticJsonDocument<384> doc;
+    StaticJsonDocument<1024> doc;
     ActuatorSnapshot state = actuatorsSnapshot();
+    SoilReading soil = soilReading();
+    AiSnapshot ai = aiSnapshot();
     doc["device_id"]   = glob_device_id;
     xSemaphoreTake(xDataMutex, portMAX_DELAY);
     bool sensorValid = glob_sensor_valid &&
@@ -196,12 +201,29 @@ static bool publishTelemetry() {
     }
     xSemaphoreGive(xDataMutex);
     doc["sensor_valid"] = sensorValid;
+    doc["soil_sensor_valid"] = soil.signalValid;
+    doc["soil_calibrated"] = soil.calibrated;
+    if (soil.lastMs != 0 && (uint32_t)(millis() - soil.lastMs) <= SOIL_FRESHNESS_MS) {
+        doc["soil_raw"] = soil.raw;
+        if (soil.signalValid && soil.calibrated) {
+            doc["soil_moisture"] = soil.moisturePercent;
+        }
+    }
+    doc["ai_status"] = ai.status;
+    doc["ai_irrigation_status"] = ai.irrigationStatus;
+    doc["ai_heat_warning"] = ai.heatWarning;
+    if (isfinite(ai.score)) doc["ai_score"] = ai.score;
+    if (isfinite(ai.heatScore)) doc["ai_heat_score"] = ai.heatScore;
+    if (isfinite(ai.irrigationScore)) doc["ai_irrigation_score"] = ai.irrigationScore;
+    if (isfinite(ai.temperatureForecast)) doc["ai_temperature_forecast"] = ai.temperatureForecast;
+    if (isfinite(ai.humidityForecast)) doc["ai_humidity_forecast"] = ai.humidityForecast;
+    if (isfinite(ai.modelScore)) doc["ai_model_score"] = ai.modelScore;
     doc["fan_state"] = state.fanOn ? 1 : 0;
     doc["pump_state"] = state.pumpOn ? 1 : 0;
     doc["fan_mode"] = modeName(state.fanMode);
     doc["pump_mode"] = modeName(state.pumpMode);
     doc["fan_threshold"] = state.fanThresholdC;
-    doc["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    doc["pump_soil_threshold"] = state.pumpSoilThreshold;
     doc["ts"]          = millis();
 
     String payload;
@@ -225,13 +247,13 @@ static void publishStateAttributes() {
     ActuatorSnapshot state = actuatorsSnapshot();
     if (state.version == lastPublishedAttributeVersion) return;
 
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<384> doc;
     doc["fan_state"] = state.fanOn ? 1 : 0;
     doc["pump_state"] = state.pumpOn ? 1 : 0;
     doc["fan_mode"] = modeName(state.fanMode);
     doc["pump_mode"] = modeName(state.pumpMode);
     doc["fan_threshold"] = state.fanThresholdC;
-    doc["pump_humidity_threshold"] = state.pumpHumidityThreshold;
+    doc["pump_soil_threshold"] = state.pumpSoilThreshold;
     String payload;
     serializeJson(doc, payload);
     if (coreiotMqttClient.publish(COREIOT_ATTRIBUTES_TOPIC, payload.c_str())) {
@@ -243,8 +265,8 @@ static void setup_coreiot() {
     gatewayMqttClient.setServer(GATEWAY_HOST, GATEWAY_PORT);
     coreiotMqttClient.setServer(COREIOT_SERVER, COREIOT_PORT);
     coreiotMqttClient.setCallback(rpcCallback);
-    gatewayMqttClient.setBufferSize(768);
-    coreiotMqttClient.setBufferSize(768);
+    gatewayMqttClient.setBufferSize(1536);
+    coreiotMqttClient.setBufferSize(1536);
     coreiotNetClient.setTimeout(2);
     coreiotMqttClient.setSocketTimeout(2);
 }

@@ -516,22 +516,27 @@ function setActuatorInputsEnabled(enabled) {
         form.querySelector('input').disabled = !enabled;
         form.querySelector('button').disabled = !enabled;
     });
+    var calibrationForm = document.getElementById('soilCalibrationForm');
+    calibrationForm.querySelectorAll('input, button').forEach(function(input) {
+        input.disabled = !enabled;
+    });
 }
 
 function renderActuators(data) {
     actuatorState = data;
     var sensorValid = data.sensor_valid === 1 || data.sensor_valid === true;
     var sensorStatus = document.getElementById('sensorStatus');
-    sensorStatus.textContent = sensorValid
-        ? 'Temperature and humidity sensor: reading available'
-        : 'Sensor reading unavailable. Automatic control is paused.';
-    sensorStatus.classList.toggle('sensor-unavailable', !sensorValid);
+    var soilValid = data.soil_sensor_valid === 1 || data.soil_sensor_valid === true;
+    var soilCalibrated = data.soil_calibrated === 1 || data.soil_calibrated === true;
+    sensorStatus.textContent = 'DHT20: ' + (sensorValid ? 'ready' : 'unavailable') +
+        ' | Soil A1: ' + (soilValid ? (soilCalibrated ? 'calibrated' : 'needs calibration') : 'unavailable');
+    sensorStatus.classList.toggle('sensor-unavailable', !sensorValid || !soilValid || !soilCalibrated);
 
     ['fan', 'pump'].forEach(function(device) {
         var mode = document.getElementById(device + '_mode');
         var manual = document.getElementById(device + '_state');
         var actual = document.getElementById(device + 'ActualState');
-        var thresholdId = device === 'fan' ? 'fan_threshold' : 'pump_humidity_threshold';
+        var thresholdId = device === 'fan' ? 'fan_threshold' : 'pump_soil_threshold';
         var threshold = document.getElementById(thresholdId);
         var isOn = data[device + '_state'] === 1 || data[device + '_state'] === true;
 
@@ -545,6 +550,25 @@ function renderActuators(data) {
             threshold.value = data[thresholdId];
         }
     });
+    var soilState = document.getElementById('soilState');
+    soilState.textContent = soilValid ? (soilCalibrated ? 'READY' : 'CALIBRATE') : 'UNAVAILABLE';
+    document.getElementById('soilReading').textContent =
+        'ADC reading: ' + (typeof data.soil_raw === 'number' ? data.soil_raw : '--') +
+        (typeof data.soil_moisture === 'number' ? ' | Soil moisture: ' + data.soil_moisture.toFixed(1) + '%' : ' | Soil moisture: --');
+    ['soil_dry_raw', 'soil_wet_raw'].forEach(function(id) {
+        var input = document.getElementById(id);
+        if (document.activeElement !== input && data[id]) input.value = data[id];
+    });
+    var aiState = document.getElementById('aiState');
+    aiState.textContent = data.ai_status || 'UNKNOWN';
+    aiState.classList.toggle('is-warning', data.ai_status === 'WARNING');
+    document.getElementById('aiReading').textContent =
+        'Temperature in 5 min: ' +
+        (typeof data.ai_temperature_forecast === 'number' ? data.ai_temperature_forecast.toFixed(1) + ' °C' : '--') +
+        ' | Humidity in 5 min: ' +
+        (typeof data.ai_humidity_forecast === 'number' ? data.ai_humidity_forecast.toFixed(1) + '%' : '--') +
+        ' | Irrigation: ' + (data.ai_irrigation_status || 'UNKNOWN') +
+        ' | Score: ' + (typeof data.ai_score === 'number' ? data.ai_score.toFixed(2) : '--');
     setActuatorInputsEnabled(!actuatorBusy);
 }
 
@@ -623,6 +647,37 @@ async function postActuatorField(field, value) {
         if (!input.reportValidity()) return;
         postActuatorField(input.id, input.value);
     });
+});
+
+document.getElementById('soilCalibrationForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    if (actuatorBusy) return;
+    var dry = document.getElementById('soil_dry_raw');
+    var wet = document.getElementById('soil_wet_raw');
+    if (!dry.reportValidity() || !wet.reportValidity()) return;
+    var controlPin = document.getElementById('control_pin').value.trim();
+    if (!/^\d{8}$/.test(controlPin)) {
+        showStatus('error', 'Enter the 8-digit Control PIN shown in Serial Monitor.');
+        return;
+    }
+    actuatorBusy = true;
+    actuatorReadId++;
+    setActuatorInputsEnabled(false);
+    try {
+        var body = new URLSearchParams();
+        body.append('dry_raw', dry.value);
+        body.append('wet_raw', wet.value);
+        body.append('control_pin', controlPin);
+        var response = await fetch('/soil/calibration', { method: 'POST', body: body });
+        if (!response.ok) throw new Error((await response.text()) || 'Calibration failed');
+        renderActuators(await fetchActuators());
+        showStatus('success', 'Soil sensor calibrated.');
+    } catch (err) {
+        showStatus('error', err.message);
+    } finally {
+        actuatorBusy = false;
+        setActuatorInputsEnabled(actuatorState !== null);
+    }
 });
 
 loadActuators(false);

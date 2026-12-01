@@ -87,7 +87,7 @@ extern bool   wifi_configured;
 #endif
 
 #ifndef DEFAULT_AP_SSID
-#define DEFAULT_AP_SSID "YoloUno-Setup-Thanhhuy 2"
+#define DEFAULT_AP_SSID "YoloUno-Setup-GiaPhuc"
 #endif
 
 #ifndef DEFAULT_AP_PASSWORD

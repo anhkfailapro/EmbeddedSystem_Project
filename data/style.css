@@ -428,6 +428,11 @@ input.error {
     color: #047857;
 }
 
+.actuator-state.is-warning {
+    background: #fef3c7;
+    color: #92400e;
+}
+
 .actuator-card select {
     width: 100%;
     padding: 12px 14px;
@@ -470,6 +475,16 @@ input.error {
     min-width: 72px;
     margin-top: 0;
     padding: 12px 16px;
+}
+
+.soil-calibration-form {
+    display: grid;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.soil-calibration-form button[type="submit"] {
+    margin-top: 8px;
 }
 
 /* Error Messages */

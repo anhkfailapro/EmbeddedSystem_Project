@@ -4,10 +4,10 @@
 #include <Preferences.h>
 
 #include "global.h"
+#include "soil_sensor.h"
 
 namespace {
 constexpr uint8_t FAN_DUTY = 128;   // Yolo:Bit mini fan used 50% PWM.
-constexpr uint8_t PUMP_DUTY = 255;  // The Yolo UNO USB switch is an on/off input.
 constexpr uint32_t PUMP_PULSE_MS = 2000;
 constexpr uint32_t PUMP_CYCLE_MS = 60000;
 constexpr uint32_t PUMP_MANUAL_MAX_MS = 30000;
@@ -23,7 +23,7 @@ bool pumpManualOn = false;
 bool fanOn = false;
 bool pumpOn = false;
 float fanThresholdC = 40.0f;
-float pumpHumidityThreshold = 60.0f;
+float pumpSoilThreshold = 35.0f;
 bool pumpAutoDemand = false;
 bool pumpCycleStarted = false;
 uint32_t pumpCycleStartMs = 0;
@@ -40,7 +40,7 @@ void saveSettings() {
     localFanMode = fanMode;
     localPumpMode = pumpMode;
     localFanThreshold = fanThresholdC;
-    localPumpThreshold = pumpHumidityThreshold;
+    localPumpThreshold = pumpSoilThreshold;
     xSemaphoreGive(stateMutex);
 
     Preferences preferences;
@@ -49,9 +49,9 @@ void saveSettings() {
         return;
     }
     preferences.putBool("fan_auto", localFanMode == ActuatorMode::Auto);
-    preferences.putBool("pump_auto", localPumpMode == ActuatorMode::Auto);
+    preferences.putBool("pump_soil_auto", localPumpMode == ActuatorMode::Auto);
     preferences.putFloat("fan_temp", localFanThreshold);
-    preferences.putFloat("pump_humi", localPumpThreshold);
+    preferences.putFloat("pump_soil", localPumpThreshold);
     preferences.end();
     xSemaphoreGive(settingsMutex);
 }
@@ -82,11 +82,12 @@ void actuatorsBegin() {
     Preferences preferences;
     if (preferences.begin("actuators", true)) {
         fanMode = preferences.getBool("fan_auto", false) ? ActuatorMode::Auto : ActuatorMode::Manual;
-        pumpMode = preferences.getBool("pump_auto", false) ? ActuatorMode::Auto : ActuatorMode::Manual;
+        // Do not restore the old ambient-humidity Auto setting after this migration.
+        pumpMode = preferences.getBool("pump_soil_auto", false) ? ActuatorMode::Auto : ActuatorMode::Manual;
         float storedFan = preferences.getFloat("fan_temp", fanThresholdC);
-        float storedPump = preferences.getFloat("pump_humi", pumpHumidityThreshold);
+        float storedPump = preferences.getFloat("pump_soil", pumpSoilThreshold);
         if (isfinite(storedFan) && storedFan >= 15.0f && storedFan <= 60.0f) fanThresholdC = storedFan;
-        if (isfinite(storedPump) && storedPump >= 10.0f && storedPump <= 95.0f) pumpHumidityThreshold = storedPump;
+        if (isfinite(storedPump) && storedPump >= 10.0f && storedPump <= 80.0f) pumpSoilThreshold = storedPump;
         preferences.end();
     }
     // Manual ON is deliberately not restored after a reboot.
@@ -101,7 +102,7 @@ ActuatorSnapshot actuatorsSnapshot() {
     snapshot.fanOn = fanOn;
     snapshot.pumpOn = pumpOn;
     snapshot.fanThresholdC = fanThresholdC;
-    snapshot.pumpHumidityThreshold = pumpHumidityThreshold;
+    snapshot.pumpSoilThreshold = pumpSoilThreshold;
     snapshot.version = version;
     xSemaphoreGive(stateMutex);
 
@@ -109,6 +110,8 @@ ActuatorSnapshot actuatorsSnapshot() {
     snapshot.sensorValid = glob_sensor_valid &&
                            (uint32_t)(millis() - glob_sensor_last_ms) <= SENSOR_FRESHNESS_MS;
     xSemaphoreGive(xDataMutex);
+    SoilReading soil = soilReading();
+    snapshot.soilSensorValid = soil.signalValid;
     return snapshot;
 }
 
@@ -137,7 +140,7 @@ bool setPumpMode(ActuatorMode mode) {
     pumpAutoDemand = false;
     pumpCycleStarted = false;
     if (pumpOn) {
-        analogWrite(PUMP_GPIO, 0);
+        digitalWrite(PUMP_GPIO, LOW);
         pumpOn = false;
     }
     ++version;
@@ -173,7 +176,7 @@ bool setPumpState(bool on) {
     pumpAutoDemand = false;
     pumpCycleStarted = false;
     if (pumpOn != on) {
-        analogWrite(PUMP_GPIO, on ? PUMP_DUTY : 0);
+        digitalWrite(PUMP_GPIO, on ? HIGH : LOW);
         pumpOn = on;
     }
     ++version;
@@ -192,10 +195,10 @@ bool setFanThreshold(float temperatureC) {
     return true;
 }
 
-bool setPumpHumidityThreshold(float humidityPercent) {
-    if (stateMutex == nullptr || !isfinite(humidityPercent) || humidityPercent < 10.0f || humidityPercent > 95.0f) return false;
+bool setPumpSoilThreshold(float soilMoisturePercent) {
+    if (stateMutex == nullptr || !isfinite(soilMoisturePercent) || soilMoisturePercent < 10.0f || soilMoisturePercent > 80.0f) return false;
     xSemaphoreTake(stateMutex, portMAX_DELAY);
-    pumpHumidityThreshold = humidityPercent;
+    pumpSoilThreshold = soilMoisturePercent;
     ++version;
     xSemaphoreGive(stateMutex);
     saveSettings();
@@ -210,15 +213,14 @@ void actuatorsTask(void* parameter) {
     }
     for (;;) {
         float temperature;
-        float humidity;
         bool sensorValid;
         uint32_t now = millis();
         xSemaphoreTake(xDataMutex, portMAX_DELAY);
         temperature = glob_temperature;
-        humidity = glob_humidity;
         sensorValid = glob_sensor_valid &&
                       (uint32_t)(now - glob_sensor_last_ms) <= SENSOR_FRESHNESS_MS;
         xSemaphoreGive(xDataMutex);
+        SoilReading soil = soilReading();
 
         xSemaphoreTake(stateMutex, portMAX_DELAY);
         if (pumpMode == ActuatorMode::Manual && pumpManualOn &&
@@ -236,13 +238,13 @@ void actuatorsTask(void* parameter) {
         bool requestedPump = pumpManualOn;
         if (pumpMode == ActuatorMode::Auto) {
             requestedPump = false;
-            if (!sensorValid) {
+            if (!soil.signalValid || !soil.calibrated) {
                 pumpAutoDemand = false;
                 pumpCycleStarted = false;
             } else {
-                if (humidity >= pumpHumidityThreshold + PUMP_HYSTERESIS_PERCENT) {
+                if (soil.moisturePercent >= pumpSoilThreshold + PUMP_HYSTERESIS_PERCENT) {
                     pumpAutoDemand = false;
-                } else if (humidity < pumpHumidityThreshold) {
+                } else if (soil.moisturePercent < pumpSoilThreshold) {
                     pumpAutoDemand = true;
                 }
                 if (pumpAutoDemand &&
@@ -261,7 +263,7 @@ void actuatorsTask(void* parameter) {
             ++version;
         }
         if (requestedPump != pumpOn) {
-            analogWrite(PUMP_GPIO, requestedPump ? PUMP_DUTY : 0);
+            digitalWrite(PUMP_GPIO, requestedPump ? HIGH : LOW);
             pumpOn = requestedPump;
             ++version;
         }

@@ -1,4 +1,5 @@
 #include "monitor.h"
+#include "tinyml.h"
 
 void LCD_UpdateBuffer(float temp, float humid) {
     snprintf(lcdBuffer[0], sizeof(lcdBuffer), "Temp: %.2fC", temp);
@@ -11,7 +12,10 @@ void LCD_UpdateBuffer(float temp, float humid) {
     // } else{
     //     snprintf(lcdBuffer[2], sizeof(lcdBuffer), " !!!CRITICAL!!!");
     // }
-    if (is_anomaly) {
+    AiSnapshot ai = aiSnapshot();
+    if (strcmp(ai.status, "UNKNOWN") == 0) {
+        snprintf(lcdBuffer[2], sizeof(lcdBuffer), "State: Unknown");
+    } else if (strcmp(ai.status, "WARNING") == 0) {
         snprintf(lcdBuffer[2], sizeof(lcdBuffer), "State: Warning");
     } else {
         snprintf(lcdBuffer[2], sizeof(lcdBuffer), "State: Normal");

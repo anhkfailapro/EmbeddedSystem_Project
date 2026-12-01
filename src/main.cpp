@@ -9,6 +9,7 @@
 #include <Arduino.h>
 #include "monitor.h"
 #include "actuators.h"
+#include "soil_sensor.h"
 
 void setup() {
     Serial.begin(115200);
@@ -17,10 +18,12 @@ void setup() {
     dht20.begin();
     lcd.begin();
     lcd.backlight();
+    soilSensorBegin();
     actuatorsBegin();
 
     xTaskCreate(taskLedBlink, "LED Blink", 4096, nullptr, 1, nullptr);
     xTaskCreate(taskTempHumi, "Temp and Humi", 3072, NULL, 2, NULL);
+    xTaskCreate(soilSensorTask, "Soil moisture", 3072, NULL, 2, NULL);
     xTaskCreate(actuatorsTask, "Actuators", 3072, NULL, 2, NULL);
     xTaskCreate(taskConnectWifi, "Connect WiFi", 4096, NULL, 1, NULL); 
     delay(500);

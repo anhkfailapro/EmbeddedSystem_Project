@@ -11,14 +11,15 @@ struct ActuatorSnapshot {
     bool fanOn;
     bool pumpOn;
     float fanThresholdC;
-    float pumpHumidityThreshold;
+    float pumpSoilThreshold;
     bool sensorValid;
+    bool soilSensorValid;
     uint32_t version;
 };
 
-// Physical Yolo UNO ports: D3 = ESP32-S3 GPIO6, D9 = ESP32-S3 GPIO18.
+// Physical Yolo UNO ports: D3 = GPIO6, D7 = GPIO10. Move pump module to D7-D8.
 constexpr uint8_t FAN_GPIO = 6;
-constexpr uint8_t PUMP_GPIO = 18;
+constexpr uint8_t PUMP_GPIO = 10;
 
 void actuatorsBegin();
 void actuatorsTask(void* parameter);
@@ -29,7 +30,7 @@ bool setPumpMode(ActuatorMode mode);
 bool setFanState(bool on);   // A manual command selects Manual mode.
 bool setPumpState(bool on);  // A manual command selects Manual mode.
 bool setFanThreshold(float temperatureC);
-bool setPumpHumidityThreshold(float humidityPercent);
+bool setPumpSoilThreshold(float soilMoisturePercent);
 
 const char* modeName(ActuatorMode mode);
 
